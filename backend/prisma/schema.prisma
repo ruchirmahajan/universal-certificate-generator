@@ -1,0 +1,275 @@
+// Prisma Schema for Universal Certificate Generator
+// This file defines the database models and relationships
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// USER & AUTHENTICATION
+// =============================================================================
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(user)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  memberships         OrganizationMembership[]
+  createdOrganizations Organization[]          @relation("CreatedOrganizations")
+  invitations         Invitation[]             @relation("InvitedBy")
+
+  @@map("users")
+}
+
+enum UserRole {
+  global_admin
+  user
+}
+
+// =============================================================================
+// ORGANIZATION & MEMBERSHIP
+// =============================================================================
+
+model Organization {
+  id             String   @id @default(uuid())
+  name           String
+  slug           String   @unique
+  logoUrl        String?
+  primaryColor   String   @default("#3B82F6") // Blue-500
+  secondaryColor String   @default("#10B981") // Emerald-500
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  createdBy    User                     @relation("CreatedOrganizations", fields: [createdById], references: [id])
+  memberships  OrganizationMembership[]
+  templates    Template[]
+  batches      CertificateBatch[]
+  certificates Certificate[]
+  webhooks     WebhookSubscription[]
+  invitations  Invitation[]
+
+  @@map("organizations")
+}
+
+model OrganizationMembership {
+  id             String   @id @default(uuid())
+  userId         String
+  organizationId String
+  orgRole        OrgRole  @default(viewer)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@map("organization_memberships")
+}
+
+enum OrgRole {
+  owner
+  admin
+  editor
+  viewer
+}
+
+model Invitation {
+  id             String           @id @default(uuid())
+  email          String
+  organizationId String
+  role           OrgRole          @default(viewer)
+  token          String           @unique @default(uuid())
+  status         InvitationStatus @default(pending)
+  invitedById    String
+  expiresAt      DateTime
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  invitedBy    User         @relation("InvitedBy", fields: [invitedById], references: [id])
+
+  @@map("invitations")
+}
+
+enum InvitationStatus {
+  pending
+  accepted
+  expired
+}
+
+// =============================================================================
+// TEMPLATES
+// =============================================================================
+
+model Template {
+  id                 String         @id @default(uuid())
+  organizationId     String
+  name               String
+  description        String?
+  backgroundType     BackgroundType @default(color)
+  backgroundColor    String         @default("#FFFFFF")
+  backgroundImageUrl String?
+  fieldsConfig       Json // JSON array of field configurations
+  sampleData         Json? // Sample data for preview
+  isDeleted          Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  // Relations
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  batches      CertificateBatch[]
+  certificates Certificate[]
+
+  @@map("templates")
+}
+
+enum BackgroundType {
+  color
+  image
+}
+
+// =============================================================================
+// CERTIFICATE BATCHES
+// =============================================================================
+
+model CertificateBatch {
+  id             String      @id @default(uuid())
+  organizationId String
+  templateId     String
+  name           String
+  description    String?
+  status         BatchStatus @default(draft)
+  recipientsData Json? // Temporary storage for uploaded CSV data before generation
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  // Relations
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  template     Template      @relation(fields: [templateId], references: [id])
+  certificates Certificate[]
+
+  @@map("certificate_batches")
+}
+
+enum BatchStatus {
+  draft
+  generating
+  completed
+  failed
+}
+
+// =============================================================================
+// CERTIFICATES
+// =============================================================================
+
+model Certificate {
+  id                  String             @id @default(uuid())
+  batchId             String?
+  organizationId      String
+  templateId          String
+  recipientName       String
+  recipientEmail      String
+  courseNameOrEvent   String
+  issueDate           DateTime           @default(now())
+  certificateId       String             @unique // Public ID: CERT-ORGYYYYMM-XXXX
+  verificationStatus  VerificationStatus @default(active)
+  pdfUrl              String?
+  verificationUrlSlug String             @unique @default(uuid())
+  metadata            Json? // Additional custom fields
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  // Relations
+  batch            CertificateBatch?   @relation(fields: [batchId], references: [id])
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  template         Template            @relation(fields: [templateId], references: [id])
+  verificationLogs VerificationLog[]
+  emailLogs        EmailLog[]
+
+  @@index([organizationId])
+  @@index([templateId])
+  @@index([batchId])
+  @@index([certificateId])
+  @@map("certificates")
+}
+
+enum VerificationStatus {
+  active
+  revoked
+  expired
+}
+
+// =============================================================================
+// LOGS & TRACKING
+// =============================================================================
+
+model VerificationLog {
+  id            String   @id @default(uuid())
+  certificateId String
+  ipAddress     String?
+  userAgent     String?
+  verifiedAt    DateTime @default(now())
+
+  // Relations
+  certificate Certificate @relation(fields: [certificateId], references: [id], onDelete: Cascade)
+
+  @@index([certificateId])
+  @@map("verification_logs")
+}
+
+model EmailLog {
+  id                String      @id @default(uuid())
+  certificateId     String
+  status            EmailStatus @default(pending)
+  providerMessageId String?
+  errorMessage      String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+
+  // Relations
+  certificate Certificate @relation(fields: [certificateId], references: [id], onDelete: Cascade)
+
+  @@index([certificateId])
+  @@map("email_logs")
+}
+
+enum EmailStatus {
+  pending
+  sending
+  sent
+  failed
+}
+
+// =============================================================================
+// WEBHOOKS (Optional/Stretch)
+// =============================================================================
+
+model WebhookSubscription {
+  id             String   @id @default(uuid())
+  organizationId String
+  targetUrl      String
+  secret         String   @default(uuid())
+  eventType      String // certificate_issued, certificate_revoked, etc.
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("webhook_subscriptions")
+}
